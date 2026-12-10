@@ -5,23 +5,19 @@ document.addEventListener('DOMContentLoaded', function () {
     // Obtener parámetros de la URL
     const urlParams = new URLSearchParams(window.location.search);
     const registroId = urlParams.get('id');
+    const destinosReady = inicializarFormulario();
 
     // Si estamos editando (hay ID en la URL)
     if (registroId) {
-        cargarRegistroParaEdicion(registroId);
-    } else {
-        // Inicializar formulario para nuevo registro
-        inicializarFormulario();
+        cargarRegistroParaEdicion(registroId, destinosReady);
     }
 
     // Configurar listeners y lógica del formulario
     configurarFormulario();
 });
 
-function cargarRegistroParaEdicion(registroId) {
-    inicializarFormulario();
-
-    db.collection('registros').doc(registroId).get()
+function cargarRegistroParaEdicion(registroId, destinosReady) {
+    destinosReady.then(() => db.collection('registros').doc(registroId).get())
         .then(doc => {
             if (doc.exists) {
                 const registro = doc.data();
@@ -53,16 +49,18 @@ function cargarRegistroParaEdicion(registroId) {
                 // Configurar select de destino
                 if (registro.destinations) {
                     const destinationSelect = document.getElementById('destination-select');
-                    const option = Array.from(destinationSelect.options)
-                        .find(opt => opt.value === registro.destinations);
+                    const option = buscarDestino(destinationSelect, registro.destinations);
 
                     if (option) {
                         option.selected = true;
                     } else {
-                        // Si el destino no está en las opciones, agregarlo
-                        const newOption = new Option(registro.destinations, registro.destinations);
-                        destinationSelect.add(newOption);
-                        newOption.selected = true;
+                        return guardarDestino(registro.destinations).then(() => {
+                            agregarOSeleccionarDestino(destinationSelect, registro.destinations);
+                        }).catch(error => {
+                            console.error('Error al guardar el destino: ', error);
+                            mostrarError('No se pudo guardar el destino para futuros registros: ' + error.message);
+                            agregarOSeleccionarDestino(destinationSelect, registro.destinations);
+                        });
                     }
                 }
 
@@ -138,6 +136,7 @@ function inicializarFormulario() {
         'Crematorio: Moron',
         'Cementerio: Olivos',
         'Cementerio: Pablo Podesta',
+        'Crematorio: Pablo Podesta',
         'Cementerio: Paraguay',
         'Cementerio: Parque Hurlingham',
         'Cementerio: Parque Iraola',
@@ -156,6 +155,20 @@ function inicializarFormulario() {
         option.textContent = dest;
         destinationSelect.appendChild(option);
     });
+
+    const destinosReady = obtenerColeccionDestinos().get()
+        .then(snapshot => {
+            snapshot.forEach(doc => {
+                const data = doc.data();
+                if (typeof data.nombre === 'string' && data.nombre.trim()) {
+                    agregarOSeleccionarDestino(destinationSelect, data.nombre.trim(), false);
+                }
+            });
+        })
+        .catch(error => {
+            console.error('Error al cargar los destinos guardados: ', error);
+            mostrarError('No se pudieron cargar los destinos guardados: ' + error.message);
+        });
 
     // Configurar valores por defecto solo para nuevo registro (no edición)
     const urlParams = new URLSearchParams(window.location.search);
@@ -184,20 +197,82 @@ function inicializarFormulario() {
     document.getElementById('add-destination-btn').addEventListener('click', function () {
         const newDest = document.getElementById('newDestination').value.trim();
         if (newDest) {
-            const select = document.getElementById('destination-select');
-            const option = new Option(newDest, newDest);
-            select.add(option);
-            option.selected = true;
-            document.getElementById('newDestination').value = '';
-            document.getElementById('other-destination-container').style.display = 'none';
+            const button = this;
+            button.disabled = true;
+            guardarDestino(newDest)
+                .then(() => {
+                    agregarOSeleccionarDestino(document.getElementById('destination-select'), newDest);
+                    document.getElementById('newDestination').value = '';
+                    document.getElementById('other-destination-container').style.display = 'none';
+                })
+                .catch(error => {
+                    console.error('Error al guardar el destino: ', error);
+                    mostrarError('No se pudo guardar el destino: ' + error.message);
+                })
+                .then(() => {
+                    button.disabled = false;
+                });
         }
     });
+
+    return destinosReady;
 }
+
+function obtenerIdDestino(destino) {
+    return encodeURIComponent(destino.trim().toLowerCase());
+}
+
+function guardarDestino(destino) {
+    const nombre = destino.trim();
+    return obtenerColeccionDestinos().doc(obtenerIdDestino(nombre)).set({ nombre: nombre }, { merge: true });
+}
+
+function obtenerColeccionDestinos() {
+    return db.collection('registros').doc('_catalogo_destinos').collection('opciones');
+}
+
+function agregarOSeleccionarDestino(select, destino, seleccionar = true) {
+    const nombre = destino.trim();
+    const option = buscarDestino(select, nombre);
+
+    if (option) {
+        if (seleccionar) {
+            option.selected = true;
+        }
+        return option;
+    }
+
+    const newOption = new Option(nombre, nombre);
+    select.add(newOption);
+    if (seleccionar) {
+        newOption.selected = true;
+    }
+    return seleccionar ? newOption : null;
+}
+
+function buscarDestino(select, destino) {
+    const normalizedName = destino.trim().toLowerCase();
+    return Array.from(select.options)
+        .find(option => option.value.toLowerCase() === normalizedName);
+}
+
+function mostrarError(mensajeError) {
+    const mensaje = document.getElementById('mensaje');
+    mensaje.textContent = mensajeError;
+    mensaje.className = 'mensaje error';
+}
+
 function configurarFormulario() {
     const form = document.getElementById('registroForm');
 
     form.addEventListener('submit', function (e) {
         e.preventDefault();
+
+        const destinationSelect = document.getElementById('destination-select');
+        const newDestination = document.getElementById('newDestination').value.trim();
+        const destination = destinationSelect.value === 'Otro' && newDestination
+            ? newDestination
+            : destinationSelect.value;
 
         // Obtener valores del formulario
         const formData = {
@@ -209,7 +284,7 @@ function configurarFormulario() {
             timeDeparture: document.getElementById('timeDeparture').value,
             religion: document.querySelector('input[name="religion"]:checked')?.value || '',
             room: document.querySelector('input[name="room"]:checked')?.value || '',
-            destinations: document.getElementById('destination-select').value,
+            destinations: destination,
             timestamp: firebase.firestore.FieldValue.serverTimestamp()
         };
 
@@ -217,41 +292,35 @@ function configurarFormulario() {
         const urlParams = new URLSearchParams(window.location.search);
         const registroId = urlParams.get('id');
 
-        // Guardar en Firestore
-        if (registroId) {
-            // Actualizar registro existente
-            db.collection('registros').doc(registroId).update(formData)
-                .then(() => {
-                    mensaje.textContent = 'Registro actualizado correctamente';
-                    mensaje.className = 'mensaje success';
-                    form.reset();
+        const submitButton = form.querySelector('button[type="submit"]');
+        submitButton.disabled = true;
+        const persistDestination = destinationSelect.value === 'Otro' && newDestination
+            ? guardarDestino(newDestination)
+            : Promise.resolve();
 
-                    setTimeout(() => {
-                        window.location.href = 'listado.html';
-                    }, 3000);
-                })
-                .catch(error => {
-                    console.error('Error al guardar: ', error);
-                    mensaje.textContent = 'Error al guardar el registro: ' + error.message;
-                    mensaje.className = 'mensaje error';
-                });
-        } else {
-            // Crear nuevo registro
-            db.collection('registros').add(formData)
-                .then(() => {
-                    mensaje.textContent = 'Registro guardado correctamente';
-                    mensaje.className = 'mensaje success';
-                    form.reset();
+        persistDestination
+            .then(() => {
+                if (registroId) {
+                    return db.collection('registros').doc(registroId).update(formData);
+                }
+                return db.collection('registros').add(formData);
+            })
+            .then(() => {
+                const mensaje = document.getElementById('mensaje');
+                mensaje.textContent = registroId
+                    ? 'Registro actualizado correctamente'
+                    : 'Registro guardado correctamente';
+                mensaje.className = 'mensaje success';
+                form.reset();
 
-                    setTimeout(() => {
-                        window.location.href = 'listado.html';
-                    }, 3000);
-                })
-                .catch(error => {
-                    console.error('Error al guardar: ', error);
-                    mensaje.textContent = 'Error al guardar el registro: ' + error.message;
-                    mensaje.className = 'mensaje error';
-                });
-        }
+                setTimeout(() => {
+                    window.location.href = 'listado.html';
+                }, 3000);
+            })
+            .catch(error => {
+                console.error('Error al guardar: ', error);
+                mostrarError('Error al guardar el registro: ' + error.message);
+                submitButton.disabled = false;
+            });
     });
 }
